@@ -672,6 +672,99 @@ function iconKind(it) {
   return /\.(zip|tar|gz|tgz|7z|rar|bz2|xz)$/i.test(it.name) ? "archive" : "file";
 }
 
+async function folderSharesPanel(container) {
+  const folder = state.path;
+  const username = state.me.name;
+  const { shares } = await api("/api/folder-shares");
+  if (!container.isConnected) return;
+  const owned = shares.filter(share => share.owner === username);
+  const incoming = shares.filter(share => share.recipient === username);
+  container.innerHTML = `<div class="toolbar"><b>Shared with me</b>
+    <button class="ghost" id="share-current-folder" ${folder.split("/").some(Boolean) ? "" : "disabled"}>Share this folder</button></div>
+    <div id="incoming-folders"></div><div id="outgoing-folders"></div><div id="shared-folder-content"></div>`;
+  const shareButton = $("share-current-folder");
+  shareButton.onclick = guard(async () => {
+    const recipient = prompt("NestNAS username to share this folder with");
+    if (!recipient?.trim()) return;
+    const write = confirm("Allow this user to make changes? Choose Cancel for read-only access.");
+    await api("/api/folder-shares", { body: { recipient, path: folder, write } });
+    await folderSharesPanel(container);
+  });
+  const showShares = (items, node, outgoing) => {
+    if (outgoing && items.length) node.innerHTML = "<b>Folders you shared</b>";
+    if (!outgoing && !items.length) node.textContent = "No folders have been shared with you.";
+    items.forEach(share => {
+      const row = document.createElement("div");
+      row.className = "toolbar";
+      const label = document.createElement(outgoing ? "span" : "button");
+      label.textContent = `${share.path} · ${outgoing ? share.recipient : share.owner} · ${share.write ? "Read and write" : "Read only"}`;
+      if (!outgoing) {
+        label.className = "ghost";
+        label.onclick = guard(() => openSharedFolder(share, "", $("shared-folder-content")));
+      }
+      const revoke = document.createElement("button");
+      revoke.className = "ghost";
+      revoke.textContent = "Remove access";
+      revoke.onclick = guard(async () => {
+        await api("/api/folder-shares/revoke", { body: { id: share.id } });
+        await folderSharesPanel(container);
+      });
+      row.append(label, revoke);
+      node.append(row);
+    });
+  };
+  showShares(incoming, $("incoming-folders"), false);
+  showShares(owned, $("outgoing-folders"), true);
+}
+
+async function openSharedFolder(share, rel, container) {
+  const endpoint = (action, target, name) => "/api/shared-files?" + new URLSearchParams({
+    id: share.id, action, path: target, ...(name ? { name } : {}),
+  });
+  const { items } = await api(endpoint("list", rel));
+  container.replaceChildren();
+  const heading = document.createElement("p");
+  heading.textContent = share.path + (rel ? "/" + rel : "");
+  container.append(heading);
+  if (rel) {
+    const back = document.createElement("button");
+    back.className = "ghost";
+    back.textContent = "Parent folder";
+    back.onclick = guard(() => openSharedFolder(share, rel.split("/").slice(0, -1).join("/"), container));
+    container.append(back);
+  }
+  if (share.write) {
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.setAttribute("aria-label", "Upload to shared folder");
+    picker.onchange = guard(async () => {
+      const file = picker.files[0];
+      if (!file) return;
+      const response = await fetch(endpoint("upload", rel, file.name), { method: "PUT", body: file });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || "Upload failed");
+      }
+      await openSharedFolder(share, rel, container);
+    });
+    container.append(picker);
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    const target = rel ? rel + "/" + item.name : item.name;
+    const control = document.createElement(item.dir ? "button" : "a");
+    control.textContent = item.name;
+    if (item.dir) {
+      control.className = "ghost";
+      control.onclick = guard(() => openSharedFolder(share, target, container));
+    } else {
+      control.href = endpoint("download", target);
+    }
+    row.append(control);
+    container.append(row);
+  }
+}
+
 async function tabFiles() {
   const m = $("main");
   state.me = await api("/api/me");
@@ -687,7 +780,14 @@ async function tabFiles() {
       <span class="seg"><button id="vl" title="List view" aria-label="List view">${ico("list")}</button><button id="vg" title="Photo gallery" aria-label="Photo gallery">${ico("gridview")}</button></span>
       <button class="ghost ${state.group ? "on" : ""}" id="grp" title="Group by date" aria-pressed="${state.group}">${ico("calendar")} By date</button><button class="ghost" id="mk">${ico("plus")} New folder</button><button id="up">${ico("upload")} Upload</button><input type="file" id="file" multiple hidden></div>
     <div class="drop" id="drop">${ico("upload")} Drop files here to upload</div><div id="prog"></div>
-    <div class="flist" id="tbl"><div class="fhead mono"><span>Name</span><span class="h-sz">Size</span><span class="h-dt">Modified</span><span></span></div><div id="rows"></div></div><div class="gal" id="gal" hidden></div></div>`;
+    <div class="flist" id="tbl"><div class="fhead mono"><span>Name</span><span class="h-sz">Size</span><span class="h-dt">Modified</span><span></span></div><div id="rows"></div></div><div class="gal" id="gal" hidden></div></div>
+    <div class="card" id="folder-sharing" style="padding:16px 20px"></div>`;
+  if (!state.locked) {
+    const panel = $("folder-sharing");
+    folderSharesPanel(panel).catch(error => { panel.textContent = error.message; });
+  } else {
+    $("folder-sharing").hidden = true;
+  }
   const parts = state.path.split("/").filter(Boolean);
   let acc = ""; let html = `<a data-p="" style="display:inline-flex;align-items:center;gap:6px">${ico("home")} Home</a>`;
   parts.forEach(p => { acc += "/" + p; html += `${ico("chev")}<a data-p="${esc(acc)}">${esc(p)}</a>`; });

@@ -66,6 +66,35 @@ chk "bad login" "$(code -X POST -d '{"username":"bob","password":"nope"}' $B/api
 mkdir -p "$T/store/users/admin/site"; echo '<h1>hi</h1>' > "$T/store/users/admin/site/index.html"
 chk "system info" "$(code -b $J $B/api/system)" 200
 chk "last admin protected" "$(code -b $J -X POST -d '{"name":"admin"}' $B/api/users/delete)" 400
+# --- private folder grants ---
+GRANT=$(curl -s -b "$J" -X POST -d '{"recipient":"bob","path":"/docs"}' "$B/api/folder-shares" |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+SF="$B/api/shared-files?id=$GRANT"
+DAV_SHARE="$B/dav/Shared%20with%20me/$GRANT"
+chk "folder share: login required" "$(code "$SF&action=list")" 401
+chk "folder share: appears in recipient Files" "$(curl -s -b "$BJ" "$B/api/folder-shares" | grep -c "$GRANT")" 1
+chk "folder share: appears in WebDAV" "$(curl -s -u bob:bobpass123 -X PROPFIND -H 'Depth: 1' "$B/dav/" | grep -c 'Shared%20with%20me')" 1
+chk "folder share: web download" "$(curl -s -b "$BJ" "$SF&action=download&path=f.txt")" hello
+chk "folder share: WebDAV download" "$(curl -s -u bob:bobpass123 "$DAV_SHARE/f.txt")" hello
+chk "folder share: rejects paths outside share" "$(code -b "$BJ" "$SF&action=list&path=..")" 400
+chk "folder share: read-only UI" "$(code -b "$BJ" -X PUT --data-binary "@$T/f.txt" "$SF&action=upload&name=write.txt")" 403
+chk "folder share: read-only WebDAV" "$(code -u bob:bobpass123 -X PUT --data-binary "@$T/f.txt" "$DAV_SHARE/write.txt")" 403
+chk "folder share: revoke" "$(code -b "$J" -X POST -d '{"id":"'"$GRANT"'"}' "$B/api/folder-shares/revoke")" 200
+chk "folder share: revoked access refused" "$(code -b "$BJ" "$SF&action=list")" 404
+chk "folder share: owner's file survives revoke" "$(curl -s -b "$J" "$B/api/download?path=/docs/f.txt")" hello
+GRANT=$(curl -s -b "$J" -X POST -d '{"recipient":"bob","path":"/docs","write":true}' "$B/api/folder-shares" |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+SF="$B/api/shared-files?id=$GRANT"
+DAV_SHARE="$B/dav/Shared%20with%20me/$GRANT"
+chk "folder share: owner's quota applies" "$(code -b "$BJ" -X PUT --data-binary "@$T/big" "$SF&action=upload&name=big.bin")" 413
+chk "folder share: write from Files" "$(code -b "$BJ" -X PUT --data-binary "@$T/f.txt" "$SF&action=upload&name=web.txt")" 200
+chk "folder share: write from WebDAV" "$(code -u bob:bobpass123 -X PUT --data-binary "@$T/f.txt" "$DAV_SHARE/dav.txt")" 201
+chk "folder share: outside-share WebDAV destination refused" "$(code -u bob:bobpass123 -X MOVE -H "Destination: $B/dav/dav.txt" "$DAV_SHARE/dav.txt")" 403
+chk "folder share: WebDAV keeps the root in place" "$(code -u bob:bobpass123 -X DELETE "$DAV_SHARE/")" 403
+chk "folder share: new content belongs to owner" "$(curl -s -b "$J" "$B/api/download?path=/docs/dav.txt")" hello
+chk "folder share: recipient removes access" "$(code -b "$BJ" -X POST -d '{"id":"'"$GRANT"'"}' "$B/api/folder-shares/revoke")" 200
+chk "folder share: revoked WebDAV access refused" "$(code -u bob:bobpass123 "$DAV_SHARE/f.txt")" 404
+
 # --- trash & zip ---
 echo "zipme" > "$T/z.txt"
 $C -X POST -d '{"path":"/zipdir"}' $B/api/mkdir >/dev/null

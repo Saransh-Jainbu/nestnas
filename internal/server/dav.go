@@ -124,8 +124,10 @@ func (s *Server) dav(h davHandler) http.HandlerFunc {
 			http.Error(w, "storage error", 500)
 			return
 		}
-		rel := path.Clean("/" + strings.TrimPrefix(r.URL.Path, davPrefix))
-		h(w, r, u, root, rel)
+		raw := "/" + strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, davPrefix), "/")
+		if !s.davFolderShares(w, r, u, root, raw, h) {
+			h(w, r, u, root, path.Clean(raw))
+		}
 	}
 }
 
@@ -248,8 +250,18 @@ func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, u config.Us
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 	w.WriteHeader(http.StatusMultiStatus)
 	fmt.Fprint(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
-	s.davProps(w, hrefFor(rel, fi.IsDir()), fi, s.plainSize(abs, fi), avail, used)
+	s.davProps(w, davSharedHref(r, rel, fi.IsDir()), fi, s.plainSize(abs, fi), avail, used)
 	if fi.IsDir() && r.Header.Get("Depth") != "0" {
+		if rel == "/" {
+			for _, share := range s.st.FolderShares(u.Name) {
+				if share.Recipient == u.Name {
+					if collection := sharedDAVCollection(root); collection != "" {
+						davVirtualProps(w, collection, path.Base(collection))
+					}
+					break
+				}
+			}
+		}
 		des, _ := os.ReadDir(abs)
 		for _, d := range des {
 			n := d.Name()
@@ -260,7 +272,7 @@ func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, u config.Us
 			if err != nil || info.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
-			s.davProps(w, hrefFor(path.Join(rel, n), info.IsDir()), info, s.plainSize(filepath.Join(abs, n), info), avail, used)
+			s.davProps(w, davSharedHref(r, path.Join(rel, n), info.IsDir()), info, s.plainSize(filepath.Join(abs, n), info), avail, used)
 		}
 	}
 	fmt.Fprint(w, `</D:multistatus>`)
@@ -270,7 +282,7 @@ func (s *Server) davProppatch(w http.ResponseWriter, r *http.Request, u config.U
 	io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 	w.WriteHeader(http.StatusMultiStatus)
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>%s</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`, xmlText(hrefFor(rel, false)))
+	fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>%s</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`, xmlText(davSharedHref(r, rel, false)))
 }
 
 // ---------- PUT ----------
@@ -292,7 +304,7 @@ func (s *Server) davPut(w http.ResponseWriter, r *http.Request, u config.User, r
 		return
 	}
 	used := s.usedBytes(u.Name, root, true)
-	if existed {
+	if _, shared := r.Context().Value(davShareContextKey{}).(davShareMount); existed && !shared {
 		used -= existing.Size() // overwriting frees the old copy
 	}
 	remaining := u.QuotaBytes - used
