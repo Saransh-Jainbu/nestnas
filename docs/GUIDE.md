@@ -8,6 +8,7 @@ Everything beyond the [README](../README.md): installing on each system, connect
 - [External drives](#external-drives)
 - [Smart search and people](#smart-search-and-people)
 - [Updates](#updates)
+- [Forgotten password](#forgotten-password)
 - [Ports](#ports)
 - [Security design](#security-design)
 - [Known limitations](#known-limitations)
@@ -158,6 +159,46 @@ The first pass takes about a second per photo; after that only new photos are pr
 
 **Settings → About NestNAS → Check for updates** asks GitHub for the newest version; nothing is checked unless you press it. Admins can install the update in place: NestNAS downloads the file for this computer, checks it against the release's checksums, replaces itself and restarts. Everyone signs in again afterwards, and encrypted storage stays locked until unlocked unless auto-unlock is on. The desktop app and builds from source link to the release instead.
 
+## Forgotten password
+
+If you forget a user's password, stop NestNAS on the computer that stores its settings. For a manually started server, press **Ctrl+C** in its terminal. For an installed background service, run the stop command for your system:
+
+```bash
+# Linux (systemd user service)
+systemctl --user stop nestnas.service
+
+# macOS (LaunchAgent)
+launchctl unload "$HOME/Library/LaunchAgents/io.nestnas.server.plist"
+```
+
+On Windows, stop the scheduled task from Command Prompt or PowerShell:
+
+```powershell
+schtasks /End /TN NestNAS
+```
+
+Once stopped, reset the password:
+
+```bash
+nestnas user reset-password admin
+```
+
+Replace `admin` with the account name. The command uses NestNAS's default settings folder; pass `--home "PATH"` if the server uses a custom one. It verifies the settings exist, then takes a lock shared with the server so a reset cannot be overwritten by stale in-memory settings. The command asks for the new password twice without displaying it. Passwords must be at least 8 characters. Start the service again after the reset:
+
+```bash
+# Linux (systemd user service)
+systemctl --user start nestnas.service
+
+# macOS (LaunchAgent)
+launchctl load -w "$HOME/Library/LaunchAgents/io.nestnas.server.plist"
+```
+
+On Windows, start the scheduled task:
+
+```powershell
+schtasks /Run /TN NestNAS
+```
+
 ## Ports
 
 | Port | Reachable from | Serves |
@@ -186,4 +227,4 @@ The key-derivation code is checked against the official RFC test vectors and Ope
 - **Photos:** search and people read JPEG, PNG and GIF (not HEIC or WebP yet).
 - **Phones:** iPhone Safari can't upload in the background, so keep the Backup page open.
 - **Health:** most USB drives don't report temperature or SMART data; with `smartmontools` installed NestNAS can read them (usually needs root or administrator rights). Windows shows everything except the processor temperature, which Windows only gives to administrators. macOS shows fewer readings.
-- Each new device needs the certificate once; sessions end when NestNAS restarts; there is no "forgot password" yet.
+- Each new device needs the certificate once; sessions end when NestNAS restarts.

@@ -39,6 +39,7 @@ type Instance struct {
 	server    *server.Server
 	srvs      []*http.Server
 	done      chan error
+	settings  *config.Lock
 }
 
 // DefaultHome returns where NestNAS keeps its settings.
@@ -85,6 +86,19 @@ func Start(o Options) (*Instance, error) {
 	if o.Listen == "" {
 		o.Listen = "0.0.0.0"
 	}
+	if err := os.MkdirAll(o.Home, 0o700); err != nil {
+		return nil, err
+	}
+	settingsLock, err := config.AcquireLock(o.Home)
+	if err != nil {
+		return nil, err
+	}
+	lockTransferred := false
+	defer func() {
+		if !lockTransferred {
+			_ = settingsLock.Close()
+		}
+	}()
 	st, err := config.Open(o.Home)
 	if err != nil {
 		return nil, err
@@ -96,7 +110,7 @@ func Start(o Options) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	in := &Instance{Port: o.Port, store: st, server: s, done: make(chan error, 2)}
+	in := &Instance{Port: o.Port, store: st, server: s, done: make(chan error, 2), settings: settingsLock}
 	serve := func(srv *http.Server, ln net.Listener) {
 		in.srvs = append(in.srvs, srv)
 		go func() {
@@ -140,6 +154,7 @@ func Start(o Options) (*Instance, error) {
 		serve(mk(s.Handler()), tls.NewListener(tlsLn, mgr.TLSConfig()))
 	}
 	serve(mk(localOnly(s.Handler())), httpLn)
+	lockTransferred = true
 	return in, nil
 }
 
@@ -167,6 +182,11 @@ func (i *Instance) Close() error {
 			if first == nil {
 				first = err
 			}
+		}
+	}
+	if i.settings != nil {
+		if err := i.settings.Close(); first == nil {
+			first = err
 		}
 	}
 	return first

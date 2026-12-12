@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/Saransh-Jainbu/nestnas/internal/config"
 	"github.com/Saransh-Jainbu/nestnas/internal/service"
 	"github.com/Saransh-Jainbu/nestnas/pkg/app"
 )
@@ -37,12 +39,14 @@ func main() {
 	switch cmd {
 	case "serve":
 		serve(args)
+	case "user":
+		userCmd(args)
 	case "service":
 		serviceCmd(args)
 	case "version", "-v", "--version":
 		fmt.Println(versionString())
 	default:
-		fmt.Fprintf(os.Stderr, "usage: nestnas [serve [--port N] [--home DIR]] | service install|uninstall|status | version\n")
+		fmt.Fprintf(os.Stderr, "usage: nestnas [serve [--port N] [--home DIR]] | user reset-password [--home DIR] <name> | service install|uninstall|status | version\n")
 		os.Exit(2)
 	}
 }
@@ -58,6 +62,10 @@ func serve(args []string) {
 
 	in, err := app.Start(app.Options{Home: *home, Port: *port, TLSPort: *tlsPort, SetupPort: *setupPort, Listen: *addr, Version: version})
 	if err != nil {
+		if errors.Is(err, config.ErrLocked) {
+			fmt.Fprintln(os.Stderr, "NestNAS is already running with these settings.")
+			os.Exit(1)
+		}
 		fatal(err)
 	}
 	if exe, err := os.Executable(); err == nil {
